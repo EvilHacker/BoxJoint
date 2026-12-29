@@ -19,8 +19,11 @@ class BaseCombines:
 		self.addTargetBody(booleanOperation.targetBody).operations.append(booleanOperation)
 
 	def addTargetBody(self, targetBody: adsk.fusion.BRepBody):
+		# Use the native body's revisionId so proxy and native objects for the same
+		# underlying body always map to the same entry.
+		nativeBody = targetBody.nativeObject or targetBody
 		return self._opsByTargetBodyId.setdefault(
-			targetBody.revisionId, _BooleanOperations(targetBody))
+			nativeBody.revisionId, _BooleanOperations(targetBody))
 
 	def createOrUpdate(self,
 		existingFeatures: list[adsk.fusion.Feature],
@@ -57,23 +60,37 @@ class BaseCombines:
 			for targetBodyId, ops in self._opsByTargetBodyId.items():
 				orderedOpsByTargetBodyId[targetBodyId] = ops
 
-		design: adsk.fusion.Design = adsk.core.Application.get().activeProduct
-		component = design.activeComponent
-		baseFeatures = component.features.baseFeatures
-		combineFeatures = component.features.combineFeatures
-
 		# Create or update the features for each target body.
 		for targetBodyId, ops in orderedOpsByTargetBodyId.items():
 			# Get existing features (if any).
 			baseFeature, joinFeature, intersectFeature = existingFeaturesByTargetBodyId.get(
 				targetBodyId, (None, None, None))
 
-			# Modify a copy of the original target body.
+			# Resolve proxy to native body so we can find the owning component.
+			# When a body is selected through an occurrence (sub-component), face.body
+			# returns a proxy whose geometry is in world space. The native object is the
+			# actual body living in the component's local coordinate system.
 			targetBody = ops.targetBody
+			nativeTargetBody = targetBody.nativeObject or targetBody
+			component = nativeTargetBody.parentComponent
+			baseFeatures = component.features.baseFeatures
+			combineFeatures = component.features.combineFeatures
+
+			# Modify a copy of the original target body.
 			modifiedTargetBody = tempBrepMgr.copy(targetBody)
 			for operation in ops.operations:
 				tempBrepMgr.booleanOperation(
 					modifiedTargetBody, operation.toolBody, operation.operation)
+
+			# If the target body is a proxy (body in a sub-component accessed from the
+			# root), tempBrepMgr.copy() produces geometry in world space.  Invert the
+			# occurrence transform to bring it back into the component's local space
+			# before writing it into the base feature.
+			assemblyContext = targetBody.assemblyContext
+			if assemblyContext:
+				occurrenceTransform = assemblyContext.transform
+				occurrenceTransform.invert()
+				tempBrepMgr.transform(modifiedTargetBody, occurrenceTransform)
 
 			# Create or update the BaseFeature.
 			if baseFeature:
@@ -92,7 +109,7 @@ class BaseCombines:
 				component.bRepBodies.add(initialDummyBody, baseFeature)
 				baseFeature.updateBody(baseFeature.bodies[0], modifiedTargetBody)
 				baseFeature.finishEdit()
-			baseFeature.sourceBodies[0].name = targetBody.name + ' *'
+			baseFeature.sourceBodies[0].name = nativeTargetBody.name + ' *'
 			resultingFeatures.append(baseFeature)
 
 			# Create the CombineFeatures (if they don't exist yet).
@@ -102,13 +119,12 @@ class BaseCombines:
 				(intersectFeature, adsk.fusion.FeatureOperations.IntersectFeatureOperation, False),
 			]:
 				if combineFeature:
-					# combineFeature.targetBody = targetBody
-					if combineFeature.targetBody != targetBody:
-						combineFeature.targetBody = targetBody
+					if combineFeature.targetBody != nativeTargetBody:
+						combineFeature.targetBody = nativeTargetBody
 				else:
 					# Create a new CombineFeature.
 					resultingFeatures[-1].timelineObject.rollTo(rollBefore = False)
-					combineInput = combineFeatures.createInput(targetBody, tools)
+					combineInput = combineFeatures.createInput(nativeTargetBody, tools)
 					combineInput.operation = operation
 					combineInput.isKeepToolBodies = isKeepToolBodies
 					combineFeature = combineFeatures.add(combineInput)
