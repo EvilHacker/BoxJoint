@@ -147,8 +147,15 @@ class FusionCustomFeatureAddIn:
 			allowFeatureCreationAndDeletion=False)
 		customFeature.timelineObject.rollTo(rollBefore=True)
 		if features:
-			customFeature.setStartAndEndFeatures(features[0], features[-1])
-		customFeature.timelineObject.rollTo(rollBefore=False)
+			try:
+				customFeature.setStartAndEndFeatures(features[0], features[-1])
+				customFeature.timelineObject.rollTo(rollBefore=False)
+			except RuntimeError:
+				# Cross-component: child features can't be grouped. Roll past
+				# the last child so it isn't left suppressed in the timeline.
+				features[-1].timelineObject.rollTo(rollBefore=False)
+		else:
+			customFeature.timelineObject.rollTo(rollBefore=False)
 
 		# Roll the timeline to its previous position.
 		savedTimelineObject.rollTo(False)
@@ -224,7 +231,7 @@ class FusionCustomFeatureAddIn:
 
 	def _createCustomFeature(self, params):
 		design: adsk.fusion.Design = adsk.core.Application.get().activeProduct
-		customFeatures = design.activeComponent.features.customFeatures
+		customFeatures = self.getCustomFeatureComponent(params).features.customFeatures
 		unitsManager = adsk.core.Application.get().activeProduct.unitsManager
 
 		customFeatureInput = customFeatures.createInput(self._customFeatureDef)
@@ -252,8 +259,13 @@ class FusionCustomFeatureAddIn:
 			allowFeatureCreationAndDeletion=True)
 		customFeature.timelineObject.rollTo(rollBefore=True)
 		if features:
-			customFeature.setStartAndEndFeatures(features[0], features[-1])
-		customFeature.timelineObject.rollTo(rollBefore=False)
+			try:
+				customFeature.setStartAndEndFeatures(features[0], features[-1])
+				customFeature.timelineObject.rollTo(rollBefore=False)
+			except RuntimeError:
+				features[-1].timelineObject.rollTo(rollBefore=False)
+		else:
+			customFeature.timelineObject.rollTo(rollBefore=False)
 
 	def _updateCustomFeature(self, params, customFeature: adsk.fusion.CustomFeature):
 		customFeature.timelineObject.rollTo(rollBefore=True)
@@ -291,8 +303,13 @@ class FusionCustomFeatureAddIn:
 			allowFeatureCreationAndDeletion=True)
 		customFeature.timelineObject.rollTo(rollBefore=True)
 		if features:
-			customFeature.setStartAndEndFeatures(features[0], features[-1])
-		customFeature.timelineObject.rollTo(rollBefore=False)
+			try:
+				customFeature.setStartAndEndFeatures(features[0], features[-1])
+				customFeature.timelineObject.rollTo(rollBefore=False)
+			except RuntimeError:
+				features[-1].timelineObject.rollTo(rollBefore=False)
+		else:
+			customFeature.timelineObject.rollTo(rollBefore=False)
 
 	def createInputs(self, command: adsk.core.Command, params):
 		pass
@@ -333,6 +350,10 @@ class FusionCustomFeatureAddIn:
 
 	def getDependencies(self, params) -> dict[str, adsk.core.Base]:
 		return {}
+
+	def getCustomFeatureComponent(self, params) -> adsk.fusion.Component:
+		design: adsk.fusion.Design = adsk.core.Application.get().activeProduct
+		return design.activeComponent
 
 	def createOrUpdateChildFeatures(self,
 		params,

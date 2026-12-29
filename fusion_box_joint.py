@@ -287,6 +287,23 @@ class BoxJointAddIn(FusionCustomFeatureAddIn):
 			bodies[body.revisionId] = body
 		return {f'body{i}': body for i, body in enumerate(bodies.values())}
 
+	def getCustomFeatureComponent(self, params: BoxJointParameters) -> adsk.fusion.Component:
+		# Place the custom feature in the component that owns all selected bodies.
+		# This ensures setStartAndEndFeatures works, since child features (base + combine)
+		# are created in the same component. Falls back to the active component when faces
+		# span multiple components.
+		seen = {}
+		for faceRef in params.faces:
+			entity = faceRef.entity
+			if entity:
+				native = entity.body.nativeObject or entity.body
+				comp = native.parentComponent
+				seen[comp.revisionId] = comp
+		if len(seen) == 1:
+			return next(iter(seen.values()))
+		design: adsk.fusion.Design = adsk.core.Application.get().activeProduct
+		return design.activeComponent
+
 	def createOrUpdateChildFeatures(self,
 		params: BoxJointParameters,
 		existingFeatures: list[adsk.fusion.Feature],
@@ -327,9 +344,14 @@ def computeBoxJoint(params: BoxJointParameters) -> BaseCombines:
 		baseCombines.addTargetBody(face.body)
 
 	# Compute the box joint between each pair of faces.
+	# Compute the box joint between each pair of faces.
 	for faceA, faceB, buttingFace in getAllButtingFaces(faces):
 		bodyA = faceA.body
 		bodyB = faceB.body
+		# tempBrepMgr.booleanOperation requires temporary bodies as the tool arg.
+		# Persistent proxy bodies (cross-component selections) silently fail, so
+		# pre-copy them into temp space for use as boolean tools below.
+		tempBodyA = tempBrepMgr.copy(bodyA)
 		planeA: adsk.core.Plane = faceA.geometry
 		planeB: adsk.core.Plane = faceB.geometry
 		faceAInwardNormal = planeA.normal.copy()
@@ -369,7 +391,7 @@ def computeBoxJoint(params: BoxJointParameters) -> BaseCombines:
 		pB: adsk.core.Point3D = buttingFace.geometry.intersectWithLine(sweepLine)
 		sweepVector = pB.vectorTo(jointOrigin)
 		overlap = createObliquePrism(buttingFace, sweepVector)
-		intersect(overlap, bodyA)
+		intersect(overlap, tempBodyA)
 		tempBrepMgr.transform(overlap, globalToLocal)
 		overlapBox = overlap.boundingBox
 		minX, minY, minZ = overlapBox.minPoint.asArray()
@@ -721,7 +743,7 @@ def computeBoxJoint(params: BoxJointParameters) -> BaseCombines:
 		# Add the joint area to body B.
 		joinerB = createPrism(crossSection, lengthWithMargins)
 		tempBrepMgr.transform(joinerB, localToGlobal)
-		intersect(joinerB, bodyA)
+		intersect(joinerB, tempBodyA)
 		baseCombines.add(BooleanOperation.union(
 			targetBody=bodyB,
 			toolBody=joinerB))
